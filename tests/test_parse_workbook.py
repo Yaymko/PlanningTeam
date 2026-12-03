@@ -206,3 +206,43 @@ def test_new_format_upload_keeps_data_saved_under_short_name(tmp_path):
     assert norm == 32.0
     assert df.loc[df["Тикет"] == "ABC-1", week].tolist() == [5.0]
     assert df.loc[df["Название"] == "Созвоны", week].tolist() == [2.0]
+
+
+def test_parses_december_format_with_year_and_title_prefix():
+    """Выгрузка с декабря 2026: неделя «30.11–06.12.2026, ч», заголовок «Личный лист — ФИО»,
+    колонка «В работе» (да/нет), итоговая строка «Итого» во 2-й колонке при пустом тикете."""
+    wb = openpyxl.Workbook()
+    wb.remove(wb.active)
+    ov = wb.create_sheet("Обзор 1267")
+    ov.append(["Обзор доски 1267"])
+    ov.append(["Тикет", "Название", "Колонка", "Исполнители", "Срок", "В работе"])
+    ov.append(["ABC-1", "Сделать штуку", "10 Работа", "Калабина М. А.", "—", "да"])
+    ov.append([None, "Итого тикетов", "=COUNTA(A3:A3)", None, None, None])
+    ws = wb.create_sheet("Калабина М. А.")
+    ws.append(["Личный лист — Калабина Мария Алексеевна"])
+    ws.append(["Тикет", "Название", "Колонка", "Доска", "Срок", "В работе", "30.11–06.12.2026, ч"])
+    ws.append(["ABC-1", "Сделать штуку", "10 Работа", "1267", "—", "да", 6])
+    ws.append(["ABC-2", "Другая штука", "Можно брать", "1267", "06.11.2026", "нет", None])
+    ws.append([None, "Доп. работа", None, None, None, None, None])
+    ws.append([None, "Итого", "=COUNTA(A3:A5)", None, None, None, "=SUM(G3:G5)"])
+    buf = io.BytesIO()
+    wb.save(buf)
+
+    people_data, week_labels = parse_workbook(buf.getvalue())
+
+    assert week_labels == ["30.11–06.12 ч"]  # год убирается, чтобы совпадать с историей недель
+    assert list(people_data) == ["Калабина Мария Алексеевна"]
+    df = people_data["Калабина Мария Алексеевна"]
+    assert list(df["Название"]) == ["Сделать штуку", "Другая штука", "Доп. работа"]  # без строки «Итого»
+    assert df["Статус"].tolist() == ["в работе", "", ""]
+    assert df.loc[0, "30.11–06.12 ч"] == 6.0
+
+
+def test_week_label_with_year():
+    from core import canonical_week_label, is_week_header, week_key
+
+    assert is_week_header("30.11–06.12.2026, ч")
+    assert canonical_week_label("30.11–06.12.2026, ч") == "30.11–06.12 ч"
+    assert canonical_week_label("28.12.2026–03.01.2027, ч") == "28.12–03.01 ч"
+    from datetime import date
+    assert week_key(canonical_week_label("30.11–06.12.2026, ч"), date(2026, 12, 3)) == "2026-11-30"
