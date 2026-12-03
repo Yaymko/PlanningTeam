@@ -48,9 +48,13 @@ def sort_by_priority(df: pd.DataFrame) -> pd.DataFrame:
     return df.iloc[rank.argsort(kind="stable")].reset_index(drop=True)
 
 
-# Заголовок колонки недели: «28.09–04.10 ч» в старых выгрузках, «16.11–22.11, ч» — в новых.
-WEEK_HEADER_RE = re.compile(r"^\s*\d{1,2}\.\d{1,2}\s*[–—-]\s*\d{1,2}\.\d{1,2}[,\s]*ч\.?\s*$")
+# Заголовок колонки недели: «28.09–04.10 ч» в старых выгрузках, «16.11–22.11, ч» — в новых,
+# «30.11–06.12.2026, ч» — с годом (с декабря 2026).
+WEEK_HEADER_RE = re.compile(
+    r"^\s*\d{1,2}\.\d{1,2}(?:\.\d{2,4})?\s*[–—-]\s*\d{1,2}\.\d{1,2}(?:\.\d{2,4})?[,\s]*ч\.?\s*$"
+)
 _HOURS_SUFFIX_RE = re.compile(r"[,\s]*ч\.?\s*$")
+_WEEK_YEAR_RE = re.compile(r"(\d{1,2}\.\d{1,2})\.\d{2,4}")
 
 
 def is_week_header(value) -> bool:
@@ -58,9 +62,9 @@ def is_week_header(value) -> bool:
 
 
 def canonical_week_label(label: str) -> str:
-    """Заголовок недели в одном виде для всех выгрузок: «16.11–22.11, ч» -> «16.11–22.11 ч».
-    Так часы и история недель совпадают, как бы ни был подписан столбец в файле."""
-    return _HOURS_SUFFIX_RE.sub("", str(label)).strip() + " ч"
+    """Заголовок недели в одном виде для всех выгрузок: «16.11–22.11, ч» и «16.11–22.11.2026, ч»
+    -> «16.11–22.11 ч». Так часы и история недель совпадают, как бы ни был подписан столбец в файле."""
+    return _WEEK_YEAR_RE.sub(r"\1", _HOURS_SUFFIX_RE.sub("", str(label)).strip()) + " ч"
 
 
 def actual_label(week_label: str) -> str:
@@ -99,12 +103,13 @@ def same_person(a: str, b: str) -> bool:
 def _person_name(sheet_name: str, title) -> str:
     """Имя исполнителя: полное ФИО из строки-заголовка над шапкой, если это ФИО того же человека,
     что и в названии листа (лист «Калабина М. А.», заголовок «Калабина Мария Алексеевна»),
-    иначе — название листа."""
+    иначе — название листа. Подпись перед ФИО («Личный лист — Калабина Мария Алексеевна») отбрасывается."""
     if isinstance(title, str):
-        title = " ".join(title.split())
-        if (len(title) > len(sheet_name) and 2 <= len(title.split()) <= 3
-                and same_person(title, sheet_name)):
-            return title
+        for part in re.split(r"\s[–—-]\s|:", title):
+            part = " ".join(part.split())
+            if (len(part) > len(sheet_name) and 2 <= len(part.split()) <= 3
+                    and same_person(part, sheet_name)):
+                return part
     return sheet_name
 
 
@@ -152,11 +157,16 @@ def parse_workbook(file_bytes: bytes):
         for r in range(header_row + 1, ws.max_row + 1):
             a_val = ws.cell(row=r, column=1).value
             c_val = ws.cell(row=r, column=idx["Колонка"] + 1).value
-            if isinstance(a_val, str) and a_val.strip().startswith("Итого"):  # «Итого по неделям:» или «Итого»
+            b_val = ws.cell(row=r, column=idx["Название"] + 1).value
+            # «Итого по неделям:» / «Итого» в колонке тикета или (с декабря 2026) «Итого» в названии
+            # при пустом тикете.
+            if isinstance(a_val, str) and a_val.strip().startswith("Итого"):
+                break
+            if not a_val and isinstance(b_val, str) and re.match(r"^Итого\b", b_val.strip()):
                 break
             row = {
                 "Тикет": a_val or "",
-                "Название": ws.cell(row=r, column=idx["Название"] + 1).value or "",
+                "Название": b_val or "",
                 "Колонка": c_val or "",
                 "Доска": ws.cell(row=r, column=idx.get("Доска", 2) + 1).value if "Доска" in idx else "",
                 "Срок": ws.cell(row=r, column=idx["Срок"] + 1).value,
